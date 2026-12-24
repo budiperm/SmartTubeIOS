@@ -1,0 +1,76 @@
+name: Build Unencrypted iOS IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          ls -d /Applications/Xcode*.app
+          XCODE=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$XCODE" ]; then
+            XCODE=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          fi
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+
+      - name: Placeholder secrets
+        run: cp SmartTubeApp/Config/Secrets.xcconfig.example SmartTubeApp/Config/Secrets.xcconfig
+
+      - name: Build SmartTube (iOS Release, unsigned)
+        run: |
+          xcodebuild build \
+            -workspace SmartTube.xcworkspace \
+            -scheme SmartTube \
+            -sdk iphoneos \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath derived \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM=""
+
+      - name: Ad-hoc sign with App Group entitlement and package IPA
+        run: |
+          APP=$(ls -d derived/Build/Products/Release-iphoneos/*.app | head -n 1)
+          echo "Built app: $APP"
+          cat > app-entitlements.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>com.apple.security.application-groups</key>
+            <array>
+              <string>group.com.void.smarttube</string>
+            </array>
+          </dict>
+          </plist>
+          PLIST
+          if [ -d "$APP/Frameworks" ]; then
+            find "$APP/Frameworks" -maxdepth 2 \( -name '*.dylib' -o -name '*.framework' \) -exec codesign --force --sign - {} \;
+          fi
+          if [ -d "$APP/PlugIns" ]; then
+            for ext in "$APP"/PlugIns/*.appex; do
+              [ -d "$ext" ] || continue
+              codesign --force --sign - --entitlements app-entitlements.plist "$ext"
+            done
+          fi
+          codesign --force --sign - --entitlements app-entitlements.plist "$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry SmartTube-iOS-unencrypted.ipa Payload
+          ls -lh SmartTube-iOS-unencrypted.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartTube-iOS-ipa
+          path: SmartTube-iOS-unencrypted.ipa
